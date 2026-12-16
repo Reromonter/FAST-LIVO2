@@ -112,8 +112,8 @@ colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release
 source install/setup.bash
 ```
 
-[`docker/Dockerfile_fast_livo2`](../../docker/Dockerfile_fast_livo2) in `lunarleaper-state-estimation` does exactly
-this and is the reference build.
+`docker/lunarleaper-state-estimation/fast-livo2/Dockerfile` in `lunarleaper-rsl` does exactly this and is the reference
+build.
 
 Build options:
 
