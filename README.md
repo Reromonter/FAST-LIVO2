@@ -2,10 +2,9 @@
 
 ## FAST-LIVO2: Fast, Direct LiDAR-Inertial-Visual Odometry
 
-**This fork is a ROS 2 (Humble) port.** The estimator itself is untouched; everything that talked to ROS 1 was
-rewritten, and the two external catkin dependencies (Sophus, `rpg_vikit`) are now vendored under `thirdparty/`. See
-[Changes in this fork](#6-changes-in-this-fork) for the full list. If you are looking for the original catkin/ROS 1
-version, use [upstream](https://github.com/hku-mars/FAST-LIVO2).
+**This fork is a ROS 2 (Humble) port.** It also aligns the world frame with gravity and limits the memory of the visual
+map. See [Changes in this fork](#6-changes-in-this-fork) for the full list. The original ROS 1 version is
+[hku-mars/FAST-LIVO2](https://github.com/hku-mars/FAST-LIVO2).
 
 ### 📢 News
 
@@ -179,7 +178,7 @@ Three things to watch when converting a `config/*.yaml` by hand:
   verbatim, while every publisher uses a relative name and therefore lands under the node's namespace.
 
 A complete, working example for a Hesai + VectorNav + OAK-D rig is
-[`config/fast_livo2/hesai_vectornav_oak.yaml`](../../config/fast_livo2/hesai_vectornav_oak.yaml) in
+`config/fast_livo2/hesai_vectornav_oak.yaml` in
 `lunarleaper-state-estimation`.
 
 ### 4.2 Namespacing
@@ -223,7 +222,7 @@ in mind if something else in your system owns that edge.
 
 Everything the node writes — `Log/pcd/`, `Log/image/`, `Log/result/`, `Log/Colmap/` and the debug matrices — goes to a
 path relative to `ROOT_DIR`, which CMake bakes in as the **source** directory at build time. Keep the source tree and
-its existing `Log/` subdirectories around if you enable `pcd_save.pcd_save_en`, `pcd_save.colmap_output_en`,
+its existing `Log/` subdirectories around if you enable `pcd_save.pcd_save_en`,
 `image_save.img_save_en` or `evo.pose_output_en`; the node does not create the directories itself.
 
 ## 5. License
@@ -232,68 +231,57 @@ The source code of this package is released under the [**GPLv2**](http://www.gnu
 
 ## 6. Changes in this fork
 
-### Build system
+Most of the diff is the port from ROS 1 to ROS 2. Two changes affect the estimate itself: the world frame is aligned with
+gravity, and old visual map points are deleted.
 
-- catkin → `ament_cmake`; `package.xml` bumped to format 3. Plain-cmake (non-ROS) builds were never supported and still
-  are not.
-- `find_package(catkin COMPONENTS ...)` replaced by individual `find_package` calls plus `ament_target_dependencies` on
-  every library and the executable.
-- `Sophus` and `rpg_vikit` dropped as external dependencies in favour of `thirdparty/vikit_common` (see
-  [2.3](#23-sophus-and-vikit--bundled-nothing-to-install)). `vikit_ros` and `image_transport` are gone.
-- `-march/-mcpu=native` moved behind the `FAST_LIVO_NATIVE_ARCH` option, off by default (see [3](#3-build)).
-- `CMAKE_BUILD_TYPE` is no longer force-set to `Release`; colcon's `--cmake-args` now wins.
-- `-Wno-deprecated-declarations` added — cv_bridge and PCL both emit deprecation noise on Humble.
-- Installs the libraries, `fastlivo_mapping` (into `lib/fast_livo`) and `config/`.
+### 6.1 Estimator
 
-### ROS 1 → ROS 2 API
+**Gravity-aligned world frame.** The z-axis of `camera_init` points up, also when the robot starts on a slope. Upstream
+uses the orientation of the IMU at startup as the world frame, so a tilted start gives a tilted trajectory and map. The
+direction of gravity comes from the averaged accelerometer readings during initialization, so keep the robot still until
+it is done.
 
-- `LIVMapper` takes an `rclcpp::Node::SharedPtr` instead of a `ros::NodeHandle&` and holds it as `node_`;
-  `initializeSubscribersAndPublishers(nh, it)` → `initializeSubscribersAndPublishers()`, and the publisher arguments
-  dropped off the `publish_*` methods since they use the members. `main.cpp` does `rclcpp::init` / `shutdown` around a
-  node named `laserMapping`.
-- `run()` spins with `rclcpp::spin_some(node_)` on an `rclcpp::Rate`.
-- Parameters read via `declare_parameter` instead of `nh.param`, with `/` replaced by `.` in every name — in
-  `readParameters()` and in `loadVoxelConfig()`, which now takes an `rclcpp::Node&`. `lio.layer_init_num` goes through
-  `std::vector<int64_t>` (ROS 2's only integer-array type) and is copied into the `std::vector<int>` the config struct
-  wants.
-- `ros::Subscriber`/`ros::Publisher` → typed `rclcpp::Subscription`/`rclcpp::Publisher`. The LiDAR subscription is
-  split into `sub_pcl_livox` / `sub_pcl_std` because the two are now distinct types.
-- All publishers use relative topic names (they were absolute `/cloud_registered`, `/aft_mapped_to_init`, …), so a
-  namespace remap moves the whole node. Two oversized queues were trimmed: `LIVO2/imu_propagate` 10000 → 100, `planes`
-  10000 → 10.
-- `image_transport::Publisher` → a plain `sensor_msgs/msg/Image` publisher. There are no `compressed`/`theora`
-  transports for `rgb_img` any more.
-- `vk::camera_loader::loadFromRosNs("laserMapping", ...)` → `vk::camera_loader::loadFromNode(*node_, ...)` in the new
-  [`include/utils/camera_loader.h`](include/utils/camera_loader.h), which declares `camera.*` parameters on the node.
-- `tf::TransformBroadcaster` (a function-local static) → an owned `tf2_ros::TransformBroadcaster` member.
-- New [`include/utils/ros2_compat.h`](include/utils/ros2_compat.h) carries the small shims:
-  `header.stamp.toSec()` → `stamp2sec()`, `ros::Time().fromSec()` → `sec2stamp()`,
-  `tf::createQuaternionMsgFromRollPitchYaw()` → `rpy2quat()`, and `ROS_INFO/WARN/ERROR` → `RCLCPP_*`,
-  `ROS_ASSERT` → `assert`.
-- `ros::Timer` at 0.004 s → `create_wall_timer(4ms)` for the IMU-rate propagation callback.
-- The vendored `include/livox_ros_driver/CustomMsg.h` / `CustomPoint.h` were deleted in favour of a real dependency on
-  the `livox_ros_driver` interface package (see [2.4](#24-livox-messages)).
-- Message types throughout: `sensor_msgs::Imu` → `sensor_msgs::msg::Imu`, `::ConstPtr` → `::ConstSharedPtr`,
-  `visualization_msgs::Marker::CYLINDER` → `visualization_msgs::msg::Marker::CYLINDER`, `ros::Duration()` →
-  `builtin_interfaces::msg::Duration()`, and so on.
+**Visual map with limited memory.** Upstream never deletes a visual map point, and every point keeps the camera images it
+was seen in. Memory grew by about 0.5 GB per minute (640×400 at 20 Hz) until the computer ran out. Now a point is deleted
+when it has not been in view for `vio.map_point_max_age` seconds (default `30.0`, `0` keeps all points). Points that come
+back into view are created again from the LiDAR map. `test/test_visual_map_pruning.cpp` covers this.
 
-### Fixes made along the way
+### 6.2 What is different when you use it
 
-- `time_list` in `IMU_Processing.h` was a non-inline free function defined in a header (`const bool time_list(...)`);
-  it is `inline` now, which is what the multi-TU ament build requires.
-- `Preprocess::xt32_handler` returns early on an empty cloud; the loops below it index `points[0]` and
-  `points[plsize - 1]`.
-- `Preprocess::pub_func` removed along with the `pub_full`/`pub_surf`/`pub_corn` members — it built a `PointCloud2` and
-  threw it away, and the publishers were never advertised.
-- `VoxelMapManager::pubVoxelMap` no longer creates an `ros::Rate loop(500)` and sleeps on it; that was a 2 ms stall in
-  the mapping thread for no reason.
-- The visual map is pruned by age. Upstream never removed a `VisualPoint`, and every `Feature` holds its whole frame
-  through `img_`, so memory grew with every processed frame (~0.5 GB/min at 640×400, 20 Hz) until the host ran out.
-  A point is stamped whenever it projects into the view; once a second, points not seen for `vio.map_point_max_age`
-  seconds (double, default `30.0`, `<= 0` disables) are deleted along with their features and frames. Points that come
-  back into view are re-created from the LiDAR map.
+| | Upstream (ROS 1) | This fork (ROS 2) |
+|---|---|---|
+| Build | catkin | colcon, `ament_cmake` |
+| Sophus and `rpg_vikit` | installed separately | included in `thirdparty/vikit_common` ([2.3](#23-sophus-and-vikit--bundled-nothing-to-install)) |
+| Livox messages | headers in `include/` | separate `livox_ros_driver` package ([2.4](#24-livox-messages)) |
+| Optimized for the build machine | always | only with `-DFAST_LIVO_NATIVE_ARCH=ON` ([3](#3-build)) |
+| Parameter names | `common/lid_topic` | `common.lid_topic` ([4.1](#41-parameter-files)) |
+| Camera model | separate `camera_*.yaml` | `camera.*` in the same parameter file |
+| Output topics | absolute, `/cloud_registered` | relative, so a namespace moves all of them ([4.2](#42-namespacing)) |
+| Input queues | 200000 messages | 200 for LiDAR and images, 2000 for the IMU. Older messages are dropped if the node falls behind |
+| `rgb_img` | also compressed, through `image_transport` | raw image only |
 
-### Not ported
+### 6.3 Small fixes
 
-`launch/*.launch`, `rviz_cfg/fast_livo2.rviz` (an RViz 1 config), `scripts/` and the `config/*.yaml` parameter files are
-the upstream ROS 1 files. They are left in the tree for reference but are neither installed nor usable as-is.
+- An empty cloud from a Hesai XT32 no longer causes an out-of-bounds read.
+- Publishing the plane map (`publish.pub_plane_en`) no longer makes the mapping thread sleep.
+- `time_list` in `IMU_Processing.h` is `inline`. It was defined in a header, which can break linking.
+- `Preprocess::pub_func` is removed. It built a message that was never published.
+
+### 6.4 Where to look in the code
+
+| File | Content |
+|---|---|
+| [`include/utils/ros2_compat.h`](include/utils/ros2_compat.h) | Replacements for ROS 1 time, quaternion and logging functions |
+| [`include/utils/camera_loader.h`](include/utils/camera_loader.h) | Reads the camera model from the `camera.*` parameters, replaces `vikit_ros` |
+| [`src/LIVMapper.cpp`](src/LIVMapper.cpp) | Parameters, subscriptions and publishers |
+| [`src/IMU_Processing.cpp`](src/IMU_Processing.cpp) | Gravity alignment, in `IMU_init` |
+| [`src/vio.cpp`](src/vio.cpp) | Deletion of old map points, in `pruneVisualMap` |
+
+### 6.5 Not ported
+
+These are still the ROS 1 files. They are kept for reference and do not work as they are:
+
+- `launch/*.launch`
+- `rviz_cfg/fast_livo2.rviz`
+- `scripts/colmap_output.sh`, which looks for the package with `rospack`. Leave `pcd_save.colmap_output_en` off.
+- `config/*.yaml`, see [4.1](#41-parameter-files) for how to convert them
